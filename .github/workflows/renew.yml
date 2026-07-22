@@ -1,18 +1,16 @@
-name: TheRose Auto Renew
-
+name: Auto-Renew-TheRose
 on:
   schedule:
     - cron: '0 */12 * * *'  # 每12小时运行一次（0:00 和 12:00 UTC）
   workflow_dispatch:
 
 jobs:
-  Renew-TheRose:
+  Renew-therose:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
       actions: write
-
     steps:
       - name: 📥 下载公库代码
         uses: actions/checkout@v5
@@ -42,10 +40,6 @@ jobs:
           NODE_LINK: ${{ secrets.NODE_LINK }}
         run: |
           bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
-          echo "⏳ 等待代理启动..."
-          sleep 5
-          echo "🔍 验证代理状态..."
-          curl -x socks5://127.0.0.1:1080 --connect-timeout 10 -s https://api.ip.sb/ip || echo "⚠️ 代理验证失败"
 
       - name: 🚀 运行私库续期脚本
         env:
