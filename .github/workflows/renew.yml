@@ -1,0 +1,63 @@
+name: TheRose Auto Renew
+
+on:
+  schedule:
+    - cron: '0 */12 * * *'  # 每12小时运行一次（0:00 和 12:00 UTC）
+  workflow_dispatch:
+
+jobs:
+  Renew-TheRose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+
+    steps:
+      - name: 📥 Checkout 公库
+        uses: actions/checkout@v6
+
+      - name: 📥 Checkout 私库脚本
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.repository_owner }}/therose_renew_private
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
+          path: private-repo
+
+      - name: ⚙️ 设置 Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: 🛠️ 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+          pip install seleniumbase requests
+          seleniumbase install chromedriver
+
+      - name: 🚀 运行续期脚本
+        env:
+          EMAIL: ${{ secrets.EMAIL }}
+          PASSWORD: ${{ secrets.PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          cd private-repo
+          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+            python3 therose_renew.py
+
+      - name: 🧹 清理旧记录
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh run list --workflow="${{ github.workflow }}" --limit=100 --json databaseId --jq '.[].databaseId')
+          count=0
+          for run_id in $runs; do
+            count=$((count + 1))
+            if [ $count -gt 1 ]; then
+              echo "删除运行记录: $run_id"
+              gh run delete $run_id || true
+            fi
+          done
