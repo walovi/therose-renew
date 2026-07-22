@@ -1,69 +1,190 @@
-name: Auto-Renew-TheRose
-on:
-  schedule:
-    - cron: '0 */12 * * *'  # 每12小时运行一次（0:00 和 12:00 UTC）
-  workflow_dispatch:
+#!/usr/bin/env python3
 
-jobs:
-  Renew-therose:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      actions: write
-    steps:
-      - name: 📥 下载公库代码
-        uses: actions/checkout@v5
+import os, re, sys, time, requests
+from seleniumbase import SB
 
-      - name: 🔒 拉取私有仓库脚本
-        uses: actions/checkout@v5
-        with:
-          repository: ${{ github.repository_owner }}/therose_renew_private
-          token: ${{ secrets.PRIVATE_REPO_TOKEN }}
-          path: private-scripts
+# 环境变量
+EMAIL = os.environ.get("EMAIL") or ""
+PASSWORD = os.environ.get("PASSWORD") or ""
+TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN") or ""
+TG_CHAT_ID = os.environ.get("TG_CHAT_ID") or ""
+PROXY = os.environ.get("PROXY") or "socks5://127.0.0.1:1080"
 
-      - name: ⚙️ 设置 Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
+BASE_URL = "https://client.therose.cloud/login"
 
-      - name: 🛠️ 安装系统依赖和 Python 依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
-          pip install requests seleniumbase
-          seleniumbase install chromedriver
+if not EMAIL or not PASSWORD:
+    print("❌ 请设置环境变量 EMAIL 和 PASSWORD")
+    sys.exit(1)
 
-      - name: 🌐 设置sing-box代理转发
-        continue-on-error: true
-        env:
-          NODE_LINK: ${{ secrets.NODE_LINK }}
-        run: |
-          bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
+def send_tg(token, chat_id, message):
+    if not token or not chat_id:
+        return
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    try:
+        resp = requests.post(url, json={"chat_id": chat_id, "text": message}, timeout=10)
+        if resp.status_code == 200:
+            print("📨 Telegram 通知已发送")
+        else:
+            print(f"❌ Telegram 发送失败: {resp.text}")
+    except Exception as e:
+        print(f"❌ Telegram 发送异常: {e}")
 
-      - name: 🚀 运行私库续期脚本
-        env:
-          PYTHONIOENCODING: utf-8
-          EMAIL: ${{ secrets.EMAIL }}
-          PASSWORD: ${{ secrets.PASSWORD }}
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          PROXY: "socks5://127.0.0.1:1080"
-        run: |
-          xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
-            python3 private-scripts/therose_renew.py
+def click_extend_button(sb):
+    selectors = [
+        'span:contains("Extend")',
+        'button:contains(title="Extend")',
+        'button:contains("Extend")',
+        'a:contains("Extend")',
+        '[title="Extend"]',
+        '//button[contains(text(), "Extend")]',
+        '//span[contains(text(), "Extend")]',
+        '//a[contains(text(), "Extend")]',
+    ]
+    for sel in selectors:
+        try:
+            if sb.find_element(sel, timeout=2):
+                print(f"✅ 找到按钮，选择器: {sel}")
+                sb.uc_click(sel, timeout=5)
+                print("✅ 点击成功")
+                return True, {}
+        except:
+            continue
+    try:
+        btn = sb.find_element('button:contains("Extend")', timeout=2)
+        sb.driver.execute_script("arguments[0].click();", btn)
+        print("✅ 通过 JavaScript 点击成功")
+        return True, {}
+    except Exception as e:
+        return False, {"error": str(e)}
 
-      - name: 🧹 清理旧的工作流运行记录
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          runs=$(gh run list --workflow="${{ github.workflow }}" --limit=100 --json databaseId --jq '.[].databaseId')
-          count=0
-          for run_id in $runs; do
-            count=$((count + 1))
-            if [ $count -gt 1 ]; then
-              echo "删除运行记录: $run_id"
-              gh run delete $run_id || true
-            fi
-          done
+def check_renewal_success(sb):
+    """检查是否出现续期成功的提示"""
+    success_selectors = [
+        '.alert-success',
+        '.alert.alert-success',
+        'div[role="alert"].alert-success',
+        'div.alert-success',
+        'span:contains("successfully purchased")',
+        'div:contains("successfully purchased")'
+    ]
+    print("⏳ 等待5秒检查续期结果...")
+    time.sleep(5)
+    for selector in success_selectors:
+        try:
+            element = sb.find_element(selector, timeout=2)
+            if element:
+                text = element.text
+                print(f"✅ 发现成功提示！选择器: {selector}")
+                print(f"📝 提示内容: {text}")
+                return True, text
+        except:
+            continue
+    try:
+        page_source = sb.get_page_source()
+        if "successfully purchased" in page_source.lower():
+            print("✅ 页面源码中发现 'successfully purchased' 关键词")
+            return True, "服务器已成功续期"
+    except:
+        pass
+    return False, "未检测到续期成功提示"
+
+def login(sb, email, password):
+    print("🌐 打开登录页面...")
+    sb.open(BASE_URL)
+    sb.wait_for_ready_state_complete()
+    sb.sleep(1)
+    print("📧 填写邮箱...")
+    sb.type('#login_form_email', email, timeout=10)
+    print("🔑 填写密码...")
+    sb.type('#login_form_password', password, timeout=10)
+    time.sleep(1)
+    print("🛡 处理 Turnstile...")
+    try:
+        sb.uc_gui_click_captcha()
+        print("✅ Turnstile 验证已处理")
+    except Exception as e:
+        print(f"⚠️ uc_gui_click_captcha 执行异常: {e}")
+    print("🔑 点击登录按钮...")
+    sb.uc_click('button:contains("Sign in")')
+    sb.sleep(3)
+    for _ in range(30):
+        current_url = sb.get_current_url()
+        page_title = sb.get_title() or ""
+        print(f"📄 当前 URL: {current_url} | Title: {page_title}")
+        if "panel" in current_url:
+            print("✅ 登录成功，已跳转到 Dashboard")
+            return True, current_url
+        time.sleep(1)
+    print(f"❌ 登录失败，当前 URL: {sb.get_current_url()}")
+    sb.save_screenshot("login_faild.png")
+    return False, sb.get_current_url()
+
+def main():
+    print("#" * 25)
+    print("  TheRose 自动续期")
+    print("#" * 25)
+
+    sb_kwargs = {"uc": True, "headless": False}
+    if PROXY:
+        print(f"🔗 挂载本地代理: {PROXY}")
+        sb_kwargs["proxy"] = PROXY
+
+    print("🚀 启动浏览器")
+    with SB(**sb_kwargs) as sb:
+        try:
+            sb.open("https://api.ip.sb/ip")
+            print(f"📍 当前出口IP: {sb.get_text('body')}")
+        except Exception:
+            print("⚠️ 获取 IP 失败，继续执行")
+
+        success, url = login(sb, EMAIL, PASSWORD)
+        if not success:
+            msg = "❌ 登录失败"
+            print(msg)
+            send_tg(TG_BOT_TOKEN, TG_CHAT_ID, msg)
+            return
+
+        print("📄 开始续期流程...")
+        ok, info = click_extend_button(sb)
+        if not ok:
+            msg = f"❌ 点击 Extend 按钮失败: {info.get('error')}"
+            print(msg)
+            send_tg(TG_BOT_TOKEN, TG_CHAT_ID, msg)
+            return
+
+        time.sleep(1)
+
+        try:
+            button = sb.find_element('button:contains("Order now")', timeout=5)
+            if button:
+                print("🛒 点击 Order now 按钮...")
+                sb.uc_click('button:contains("Order now")')
+                print("✅ 已点击 Order now 按钮")
+            else:
+                msg = "❌ 未找到 Order now 按钮"
+                print(msg)
+                send_tg(TG_BOT_TOKEN, TG_CHAT_ID, msg)
+                return
+        except Exception as e:
+            msg = f"❌ 点击 Order now 失败: {e}"
+            print(msg)
+            send_tg(TG_BOT_TOKEN, TG_CHAT_ID, msg)
+            return
+
+        print("🔍 检查续期结果...")
+        renewal_success, renewal_msg = check_renewal_success(sb)
+        if renewal_success:
+            msg = f"✅ 续期成功！{renewal_msg}"
+            print(msg)
+            sb.save_screenshot("renewal_success.png")
+        else:
+            msg = f"❌ 续期可能失败: {renewal_msg}"
+            print(msg)
+            sb.save_screenshot("renewal_failed.png")
+
+        send_tg(TG_BOT_TOKEN, TG_CHAT_ID, msg)
+
+    print("🏁 脚本执行完毕")
+
+if __name__ == "__main__":
+    main()
